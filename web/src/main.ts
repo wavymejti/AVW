@@ -2,9 +2,12 @@ import { TalkingHead } from '@met4citizen/talkinghead/modules/talkinghead.mjs';
 import { LipsyncEn } from '@met4citizen/talkinghead/modules/lipsync-en.mjs';
 import { synthesize, splitSentences, TtsError, VOICES, TEST_SENTENCES, type TtsSettings } from './tts';
 import { streamChat, ChatError, type ChatMessage } from './chat';
+import { installEyes, type Eyes, type GazeMode } from './eyes';
 
 // A host page may provide the model itself (e.g. as a blob: URL) via window.SNIFFER_MODEL_URL.
-const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_lite.glb';
+const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_v10_lite.glb';
+// Eyelid and eye parameters for the v9 model (docs/sniffer-lids-format.md).
+const LIDS_URL: string = (window as any).SNIFFER_LIDS_URL ?? 'models/sniffer_lids_v3.json';
 const BODY_BONES = ['Hips', 'Spine', 'Spine1', 'Spine2'] as const;
 
 const avatarEl = document.getElementById('avatar') as HTMLElement;
@@ -38,10 +41,13 @@ const head = new TalkingHead(avatarEl, {
 
 head.lipsync['en'] = new LipsyncEn();
 
-// Blink correction (handoff 5.3): must be installed before showAvatar.
+// Blink correction (handoff 5.3), only for the old model whose lids are morph targets.
+// The v9 model computes lids in eyes.ts and switches this off after loading.
+let blinkFix = true;
 const originalUpdateMorphTargets = head.updateMorphTargets.bind(head);
 head.updateMorphTargets = (dt: number) => {
   originalUpdateMorphTargets(dt);
+  if (!blinkFix) return;
   for (const side of ['Left', 'Right']) {
     const blink = head.mtAvatar['eyeBlink' + side];
     if (!blink) continue;
@@ -89,8 +95,18 @@ async function loadAvatar() {
   } catch (err) {
     loadingEl.textContent = 'Could not load Sniffer. Check the connection and reload.';
     console.error(err);
+    return;
+  }
+  try {
+    eyes = await installEyes(head, LIDS_URL);
+    if (eyes) blinkFix = false;
+  } catch (err) {
+    addMessage('system', `Eyes could not start: ${(err as Error).message}`);
+    console.error(err);
   }
 }
+
+let eyes: Eyes | null = null;
 
 // Browsers keep audio suspended until the first user gesture; resume it then.
 function resumeAudio() {
@@ -265,6 +281,20 @@ speechRow.append(
   button('stop', stopTurn),
 );
 devPanel.append(speechRow);
+
+// Eye check: fixed blink/squint/wide/look on both eyes (0 = back to TalkingHead), gaze mode.
+const eyeRow = document.createElement('div');
+eyeRow.className = 'dev-row';
+const fix = (keys: string[]) => (v: number) => keys.forEach((k) => head.setFixedValue(k, v === 0 ? null : v));
+eyeRow.append(
+  select(['auto', 'blend', 'camera', 'talkinghead'], 'auto', (v) => { if (eyes) eyes.mode = v as GazeMode; }),
+  slider('blink', 0, 1, 0.05, 0, fix(['eyeBlinkLeft', 'eyeBlinkRight'])),
+  slider('squint', 0, 1, 0.05, 0, fix(['eyeSquintLeft', 'eyeSquintRight'])),
+  slider('wide', 0, 1, 0.05, 0, fix(['eyeWideLeft', 'eyeWideRight'])),
+  slider('look x', -1, 1, 0.05, 0, (v) => head.setFixedValue('eyesRotateY', v === 0 ? null : v)),
+  slider('look y', -1, 1, 0.05, 0, (v) => head.setFixedValue('eyesRotateX', v === 0 ? null : v)),
+);
+devPanel.append(eyeRow);
 if (DEV) document.querySelector('.chat')?.prepend(devPanel);
 
 const SURPRISE: Record<string, number> = {
@@ -306,6 +336,6 @@ function slider(label: string, min: number, max: number, step: number, value: nu
 }
 
 // Debug handle for the browser console in dev mode.
-if (DEV) (window as any).head = head;
+if (DEV) Object.assign(window as any, { head, get eyes() { return eyes; } });
 
 loadAvatar();
