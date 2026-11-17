@@ -3,9 +3,10 @@ import { LipsyncEn } from '@met4citizen/talkinghead/modules/lipsync-en.mjs';
 import { synthesize, splitSentences, TtsError, VOICES, TEST_SENTENCES, type TtsSettings } from './tts';
 import { streamChat, ChatError, type ChatMessage } from './chat';
 import { installEyes, type Eyes, type GazeMode } from './eyes';
+import { Behavior } from './behavior';
 
 // A host page may provide the model itself (e.g. as a blob: URL) via window.SNIFFER_MODEL_URL.
-const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_v10_lite.glb';
+const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_v14_lite.glb';
 // Eyelid and eye parameters for the v9 model (docs/sniffer-lids-format.md).
 const LIDS_URL: string = (window as any).SNIFFER_LIDS_URL ?? 'models/sniffer_lids_v3.json';
 const BODY_BONES = ['Hips', 'Spine', 'Spine1', 'Spine2'] as const;
@@ -36,10 +37,12 @@ const head = new TalkingHead(avatarEl, {
   cameraView: 'upper',
   modelFPS: 30,
   // Body lock runs every frame; bodyRest is filled in after the model loads.
-  update: () => lockBody(),
+  update: (dt: number) => { lockBody(); behavior.update(dt); },
 });
 
 head.lipsync['en'] = new LipsyncEn();
+
+const behavior = new Behavior(head);
 
 // Blink correction (handoff 5.3), only for the old model whose lids are morph targets.
 // The v9 model computes lids in eyes.ts and switches this off after loading.
@@ -104,6 +107,8 @@ async function loadAvatar() {
     addMessage('system', `Eyes could not start: ${(err as Error).message}`);
     console.error(err);
   }
+  behavior.init();
+  behavior.greet();
 }
 
 let eyes: Eyes | null = null;
@@ -159,7 +164,7 @@ function speak(t: Turn, text: string) {
         const payload = await job;
         if (t.abort.signal.aborted) return;
         if (DEV) console.info(`TTS ${Math.round(performance.now() - t0)} ms: ${sentence}`);
-        head.speakAudio(payload, { lipsyncLang: 'en' });
+        head.speakAudio({ ...payload, ...behavior.browCues(payload.words, payload.wtimes, payload.wdurations) }, { lipsyncLang: 'en' });
       } catch (err) {
         if ((err as Error).name === 'AbortError' || t.ttsFailed) return;
         t.ttsFailed = true; // report once per reply, not once per sentence
@@ -192,13 +197,15 @@ async function ask(text: string) {
   history.push({ role: 'user', content: text });
   const bubble = addMessage('sniffer', '…');
   bubble.classList.add('pending');
+  behavior.replyStarted();
   try {
     await streamChat(history.slice(-MAX_HISTORY), (ev) => {
       if (t.abort.signal.aborted) return;
       switch (ev.type) {
         case 'mood': head.setMood(ev.mood); break;
-        case 'reaction': react(ev.reaction); break;
+        case 'reaction': behavior.react(ev.reaction); break;
         case 'sentence':
+          if (!t.reply) behavior.speechStarting();
           t.reply = t.reply ? `${t.reply} ${ev.text}` : ev.text;
           bubble.textContent = t.reply;
           bubble.classList.remove('pending');
@@ -217,20 +224,9 @@ async function ask(text: string) {
   } finally {
     if (!t.reply) bubble.remove();
     commit(t);
+    // An interrupted turn ends after the next one started; don't end that one's thinking.
+    if (t === turn) behavior.replyEnded();
   }
-}
-
-const REACTION_MS = 3000;
-let earsTimer: number | undefined;
-function react(reaction: string) {
-  if (reaction === 'surprise') return surprise();
-  const key = reaction === 'ears_up' ? 'earsUp' : reaction === 'ears_back' ? 'earsBack' : null;
-  if (!key) return;
-  clearTimeout(earsTimer);
-  head.setFixedValue('earsUp', null);
-  head.setFixedValue('earsBack', null);
-  head.setFixedValue(key, 1);
-  earsTimer = window.setTimeout(() => head.setFixedValue(key, null), REACTION_MS);
 }
 
 // --- Chat log -------------------------------------------------------------------------------------
@@ -243,6 +239,8 @@ function addMessage(who: 'user' | 'sniffer' | 'system', text: string): HTMLEleme
   logEl.scrollTop = logEl.scrollHeight;
   return msg;
 }
+
+inputEl.addEventListener('input', () => { if (inputEl.value.trim()) behavior.typing(); });
 
 formEl.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -261,10 +259,10 @@ for (const mood of ['neutral', 'happy', 'angry', 'sad', 'fear', 'disgust', 'love
   devPanel.append(button(mood, () => head.setMood(mood)));
 }
 devPanel.append(
-  button('ears up', () => head.setFixedValue('earsUp', 1)),
-  button('ears back', () => head.setFixedValue('earsBack', 1)),
-  button('reset ears', () => { head.setFixedValue('earsUp', null); head.setFixedValue('earsBack', null); }),
-  button('surprise!', surprise),
+  button('ears up', () => behavior.dev({ morphs: { earsUp: 1 } })),
+  button('ears back', () => behavior.dev({ morphs: { earsBack: 1 } })),
+  button('reset ears', () => behavior.dev(null)),
+  button('surprise!', () => behavior.react('surprise')),
 );
 
 const speechRow = document.createElement('div');
@@ -295,19 +293,26 @@ eyeRow.append(
   slider('look y', -1, 1, 0.05, 0, (v) => head.setFixedValue('eyesRotateX', v === 0 ? null : v)),
 );
 devPanel.append(eyeRow);
-if (DEV) document.querySelector('.chat')?.prepend(devPanel);
 
-const SURPRISE: Record<string, number> = {
-  earsUp: 1, browInnerUp: 1, browOuterUpLeft: 1, browOuterUpRight: 1,
-  eyeWideLeft: 1, eyeWideRight: 1, jawOpen: 0.45,
-};
-let surpriseTimer: number | undefined;
-function surprise() {
-  head.setFixedValue('earsBack', null);
-  for (const k in SURPRISE) head.setFixedValue(k, SURPRISE[k]);
-  clearTimeout(surpriseTimer);
-  surpriseTimer = window.setTimeout(() => { for (const k in SURPRISE) head.setFixedValue(k, null); }, 2500);
-}
+// Behaviour check: states, ear twitches, head tilt and ear bones (held while non-zero).
+const behaviorRow = document.createElement('div');
+behaviorRow.className = 'dev-row';
+const devHold = { tilt: 0, ear: 0 };
+const applyHold = () => behavior.dev(devHold.tilt || devHold.ear
+  ? { tilt: devHold.tilt, earLeft: devHold.ear, earRight: devHold.ear } : null);
+behaviorRow.append(
+  button('greet', () => behavior.greet()),
+  button('listen', () => behavior.typing()),
+  button('think 3s', () => { behavior.replyStarted(); setTimeout(() => behavior.replyEnded(), 3000); }),
+  button('twitch L', () => behavior.twitch('earLeft')),
+  button('twitch R', () => behavior.twitch('earRight')),
+  checkbox('idle twitches', behavior.twitches, (v) => { behavior.twitches = v; }),
+  checkbox('speech brows', behavior.speechBrows, (v) => { behavior.speechBrows = v; }),
+  slider('tilt°', -20, 20, 1, 0, (v) => { devHold.tilt = v; applyHold(); }),
+  slider('ears°', -15, 25, 1, 0, (v) => { devHold.ear = v; applyHold(); }),
+);
+devPanel.append(behaviorRow);
+if (DEV) document.querySelector('.chat')?.prepend(devPanel);
 
 function button(label: string, onClick: () => void) {
   const b = document.createElement('button');
@@ -323,6 +328,14 @@ function select(options: readonly string[], value: string, onChange: (v: string)
   s.value = value;
   s.addEventListener('change', () => onChange(s.value));
   return s;
+}
+
+function checkbox(label: string, value: boolean, onChange: (v: boolean) => void) {
+  const wrap = document.createElement('label');
+  const input = Object.assign(document.createElement('input'), { type: 'checkbox', checked: value });
+  input.addEventListener('change', () => onChange(input.checked));
+  wrap.append(input, label);
+  return wrap;
 }
 
 function slider(label: string, min: number, max: number, step: number, value: number, onChange: (v: number) => void) {

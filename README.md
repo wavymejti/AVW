@@ -61,3 +61,19 @@ Set `OPENAI_API_KEY` (and check `OPENAI_MODEL`) in `.env`, restart uvicorn, then
 - For a reasoning model, `OPENAI_REASONING_EFFORT=none` in `.env` gives the steadiest delay before Sniffer starts talking (first sentence in about 1–1.4 s with gpt-6-luna).
 
 The dev panel's test sentences still read text aloud without the LLM.
+
+## Eyes and behaviour
+
+The model (`public/models/sniffer_avatar_v14_lite.glb`) has separate eyelids (`EyeLids` mesh).
+`web/src/lids.ts` computes them every frame on the eyeball sphere from `public/models/sniffer_lids_v3.json`
+(format: `docs/sniffer-lids-format.md`); `web/src/eyes.ts` turns the eyeballs with the `LeftEye`/`RightEye`
+bones. Gaze mode `auto` keeps eye contact while Sniffer speaks and 2 s after; when idle it also follows
+TalkingHead's glances.
+
+`web/src/behavior.ts` layers expressions on top of TalkingHead: a greeting on load, listening while the
+user types, thinking until the first word, reactions from the reply, brow cues timed to the spoken words,
+idle ear twitches and brow gestures, and a return to `neutral` after the reply.
+`earsUp`/`earsBack` are used only at 0 or 1 (never together); partial ear lifts rotate the ear bones.
+
+The dev panel (`#dev`) has rows for the eyes (gaze mode, blink/squint/wide/look) and the behaviour
+(states, twitches, speech brows, head tilt, ear bones).
