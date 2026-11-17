@@ -27,7 +27,7 @@ app = FastAPI(title="Sniffer API")
 log = logging.getLogger("sniffer")
 
 MOODS = ["neutral", "happy", "angry", "sad", "fear", "disgust", "love", "sleep"]
-REACTIONS = ["none", "surprise", "ears_up", "ears_back"]
+REACTIONS = ["none", "surprise", "ears_up", "ears_back", "petted"]
 
 INSTRUCTIONS = """\
 You are Sniffer, a friendly cartoon dog and the mascot of a Volkswagen app. You talk with the user
@@ -45,7 +45,8 @@ Your face:
   sad when apologizing or sharing bad news; use the others only when they clearly fit, and playfully.
 - reaction: a quick extra gesture at the start of the reply. "surprise" for something unexpected
   or exciting, "ears_up" for interest or curiosity, "ears_back" for apologies or uncertainty,
-  otherwise "none".
+  "petted" when the user praises you, pets you or calls you a good dog (after your reply you close
+  your eyes happily and pant with your tongue out), otherwise "none".
 """
 
 REPLY_FORMAT = {

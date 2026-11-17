@@ -32,6 +32,8 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
 export interface Eyes {
   mode: GazeMode;
+  /** 0..1, happy closed-eye shape (^^) when blinking; set by behavior.ts. */
+  happy: number;
   /** Current eyeball angles in degrees, for the dev panel. */
   readonly angles: { yaw: number; pitch: number }[];
 }
@@ -65,7 +67,7 @@ export async function installEyes(head: any, lidsUrl: string): Promise<Eyes | nu
   const eyeBones = rig.eyes.map((e) => head.armature.getObjectByName(e.bone) as THREE.Object3D);
   const eyeSide = rig.eyes.map((e) => (e === data.eyes.L ? 'Left' : 'Right'));
 
-  const eyes: Eyes = { mode: 'auto', angles: [{ yaw: 0, pitch: 0 }, { yaw: 0, pitch: 0 }] };
+  const eyes: Eyes = { mode: 'auto', happy: 0, angles: [{ yaw: 0, pitch: 0 }, { yaw: 0, pitch: 0 }] };
   const inputs: [EyeInput, EyeInput] = [
     { blink: 0, squint: 0, wide: 0, pitch: 0 },
     { blink: 0, squint: 0, wide: 0, pitch: 0 },
@@ -127,6 +129,7 @@ export async function installEyes(head: any, lidsUrl: string): Promise<Eyes | nu
       inputs[e].squint = mt('eyeSquint' + side);
       inputs[e].wide = mt('eyeWide' + side);
       inputs[e].pitch = a.pitch;
+      inputs[e].happy = eyes.happy;
     }
 
     updateLids(rig, inputs, position.array as Float32Array, normal.array as Float32Array);

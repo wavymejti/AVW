@@ -41,7 +41,17 @@ export interface EyeInput {
   squint: number;
   wide: number;
   pitch: number;
+  /** 0..1: closure line arched upward, so a closed eye smiles (^^). 0 = plain blink. */
+  happy?: number;
 }
+
+// Happy closure line (from the Blender preview): m_h = l + 0.45 span + 14° bump(phi), kept
+// below the upper opening edge; bump(phi) = sin(pi * clamp((phi + 52) / 140, 0, 1))^1.5.
+const HAPPY_FRAC = 0.45;
+const HAPPY_ARCH = 14;
+const HAPPY_PHI0 = -52;
+const HAPPY_PHI_SPAN = 140;
+const HAPPY_TOP_MARGIN = 0.5;
 
 export interface LidRig {
   data: LidsData;
@@ -53,6 +63,7 @@ export interface LidRig {
   // Per column (phi).
   colSin: Float64Array;
   colCos: Float64Array;
+  colBump: Float64Array; // happy arch shape per column
   // Per vertex, decoded from the lidparam UV map.
   vEye: Uint8Array;
   vPart: Uint8Array; // 0 = upper, 1 = lower
@@ -91,9 +102,11 @@ export function createLidRig(data: LidsData, uv1: ArrayLike<number>, count: numb
     if (!table) throw new Error(`sniffer_lids.json: no opening table for eye ${e}`);
     data.phis.forEach((phi, c) => { [colU[e * cols + c], colL[e * cols + c]] = opening(table, phi); });
   });
+  const colBump = new Float64Array(cols);
   data.phis.forEach((phi, c) => {
     colSin[c] = Math.sin(phi * DEG);
     colCos[c] = Math.cos(phi * DEG);
+    colBump[c] = Math.sin(Math.PI * clamp((phi - HAPPY_PHI0) / HAPPY_PHI_SPAN, 0, 1)) ** 1.5;
   });
 
   const vEye = new Uint8Array(count), vPart = new Uint8Array(count);
@@ -111,7 +124,7 @@ export function createLidRig(data: LidsData, uv1: ArrayLike<number>, count: numb
   }
   return {
     data, eyes, count,
-    colU, colL, colSin, colCos, vEye, vPart, vCol, vRow,
+    colU, colL, colSin, colCos, colBump, vEye, vPart, vCol, vRow,
     edges: new Float64Array(2 * 2 * cols),
   };
 }
@@ -128,6 +141,7 @@ export function updateLids(rig: LidRig, inputs: [EyeInput, EyeInput], pos: Float
     const squint = clamp(inputs[e].squint, 0, 1);
     const wide = clamp(inputs[e].wide, 0, 1);
     const pitch = inputs[e].pitch;
+    const happy = clamp(inputs[e].happy ?? 0, 0, 1);
     for (let c = 0; c < cols; c++) {
       const u = colU[e * cols + c], l = colL[e * cols + c], span = u - l;
       const m = l + poses.blink.mid_frac * span;
@@ -140,9 +154,15 @@ export function updateLids(rig: LidRig, inputs: [EyeInput, EyeInput], pos: Float
       // lies past the closure line, and the GLB keeps it there.
       U0 = clamp(U0, Math.min(m - gap, restU), u + poses.wide.up_delta);
       L0 = clamp(L0, l + fold.lo_bottom + 4, Math.max(m + gap, restL));
+      // Closure line, arched upward for a happy closed eye.
+      let mUsed = m;
+      if (happy > 0) {
+        const mh = Math.min(l + HAPPY_FRAC * span + HAPPY_ARCH * rig.colBump[c], u - gap - HAPPY_TOP_MARGIN);
+        mUsed = m + (mh - m) * happy;
+      }
       // Blink last, so the eye always closes, also from wide.
-      edges[(e * 2 + 0) * cols + c] = U0 + (m - gap - U0) * blink;
-      edges[(e * 2 + 1) * cols + c] = L0 + (m + gap - L0) * blink;
+      edges[(e * 2 + 0) * cols + c] = U0 + (mUsed - gap - U0) * blink;
+      edges[(e * 2 + 1) * cols + c] = L0 + (mUsed + gap - L0) * blink;
     }
   }
 

@@ -7,7 +7,7 @@ export interface ChatMessage {
 
 export type ChatEvent =
   | { type: 'mood'; mood: string }
-  | { type: 'reaction'; reaction: 'none' | 'surprise' | 'ears_up' | 'ears_back' }
+  | { type: 'reaction'; reaction: 'none' | 'surprise' | 'ears_up' | 'ears_back' | 'petted' }
   | { type: 'sentence'; text: string }
   | { type: 'done'; text: string }
   | { type: 'error'; message: string };

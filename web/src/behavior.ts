@@ -14,6 +14,12 @@ interface LayerSpec {
   /** Ear bone rotation offsets in degrees around the bone's local X axis. */
   earLeft?: number;
   earRight?: number;
+  /** 0..1 happy closed-eye shape (^^), used with eyeBlink 1. */
+  happy?: number;
+  /** Pant: jawOpen driven every frame around PANT_BASE (bypasses TalkingHead's slow easing). */
+  pant?: boolean;
+  /** Slow head sway amplitude in degrees, added to tilt. */
+  sway?: number;
 }
 
 interface Layer extends LayerSpec {
@@ -22,7 +28,7 @@ interface Layer extends LayerSpec {
 }
 
 // Higher wins.
-const PRIO = { idle: 10, listening: 20, thinking: 30, brows: 35, greeting: 40, reaction: 50, dev: 90 } as const;
+const PRIO = { idle: 10, listening: 20, thinking: 30, brows: 35, greeting: 40, reaction: 50, petted: 60, dev: 90 } as const;
 type LayerName = keyof typeof PRIO;
 
 // earsUp/earsBack are full poses: they look right only at 1 (mid-way the ear tip is blunt and
@@ -40,12 +46,26 @@ const STATES = {
   },
   ears_up: { morphs: { earsUp: 1 } },
   ears_back: { morphs: { earsBack: 1 }, tilt: -4 },
+  // Happy dog being petted: eyes closed in a smile (^^), tongue out, panting, swaying, ears relaxed.
+  // tongueOut is shaped for jawOpen ~0.45 (the pant keeps it there); at jawOpen 0 it cuts the lip.
+  petted: {
+    morphs: { mouthSmileLeft: 1, mouthSmileRight: 1, tongueOut: 1, eyeBlinkLeft: 1, eyeBlinkRight: 1, browInnerUp: 0.3 },
+    happy: 1, pant: true, tilt: 10, sway: 4, earLeft: -8, earRight: -8,
+  },
 } satisfies Record<string, LayerSpec>;
 
 const GREETING_MS = 2500;
 const LISTENING_MS = 1500; // after the last keystroke
 const REACTION_MS: Record<string, number> = { surprise: 2500, ears_up: 3000, ears_back: 3000 };
 const NEUTRAL_AFTER_MS = 2500; // after the reply has been spoken
+const PETTED_MS = 3200;
+const PETTED_AFTER_SPEECH_MS = 300; // a 'petted' reaction plays once Sniffer has finished talking
+const PANT_BASE = 0.45;
+const PANT_AMP = 0.06;
+const PANT_HZ = 2.7;
+const SWAY_HZ = 0.45;
+const PANT_SMOOTH_MS = 120; // fade of the pant envelope
+const HAPPY_SMOOTH_MS = 90;
 const TWITCH_EVERY_MS: [number, number] = [4000, 9000];
 const TWITCH_MS = 220;
 const TWITCH_DEG = 14;
@@ -55,6 +75,7 @@ const TWITCH_DEG_EARS_UP = 8;
 // earsUp/earsBack switch fast so their in-between shape only flashes by (~200 ms; TalkingHead's
 // default acceleration takes ~800 ms, blinks use 10x).
 const EAR_MORPH_ACC = 0.15 / 1000;
+// Same fast switch for the tongue (0 or 1 only, like the ears).
 // Ear bones (Ear1, local X: + raises the ear on both sides). Ear1 base blends into the head
 // skin, so stay within the safe range. Ear2 (outer half) follows at half the angle, a bit later.
 const EAR_RANGE: [number, number] = [-15, 25];
@@ -83,6 +104,11 @@ export class Behavior {
   private nextTwitch = performance.now() + 5000;
   private nextIdleBrows = performance.now() + 8000;
   private q = new THREE.Quaternion();
+  private pendingPetted = false;
+  private pantEnv = 0;
+  private happyNow = 0;
+  /** Eyes module (for the happy closed-eye shape); set after installEyes. */
+  eyes: { happy: number } | null = null;
   private axisZ = new THREE.Vector3(0, 0, 1);
   private axisX = new THREE.Vector3(1, 0, 0);
   /** Idle ear twitches and brow gestures on/off (dev panel). */
@@ -95,7 +121,7 @@ export class Behavior {
   /** Call after showAvatar. */
   init() {
     const arm = this.head.armature;
-    for (const k of ['earsUp', 'earsBack']) {
+    for (const k of ['earsUp', 'earsBack', 'tongueOut']) {
       const m = this.head.mtAvatar?.[k];
       if (m) m.acc = EAR_MORPH_ACC;
     }
@@ -132,6 +158,8 @@ export class Behavior {
   }
 
   react(reaction: string) {
+    // Being petted needs the mouth (tongue out, panting), so it waits until Sniffer stops talking.
+    if (reaction === 'petted') { this.pendingPetted = true; return; }
     const spec = STATES[reaction as keyof typeof STATES];
     if (!spec || !(reaction in REACTION_MS)) return;
     this.set('reaction', spec, REACTION_MS[reaction]);
@@ -142,6 +170,9 @@ export class Behavior {
     if (spec) this.set('dev', spec);
     else this.clear('dev');
   }
+
+  /** Happy dog now (dev panel), regardless of speech. */
+  petted() { this.set('petted', STATES.petted, PETTED_MS); }
 
   twitch(side?: 'earLeft' | 'earRight') {
     const s = side ?? (Math.random() < 0.5 ? 'earLeft' : 'earRight');
@@ -157,6 +188,10 @@ export class Behavior {
 
     if (this.head.isSpeaking) this.lastSpoke = now;
     const busy = this.replyActive || now - this.lastSpoke < NEUTRAL_AFTER_MS;
+    if (this.pendingPetted && !this.replyActive && !this.head.isSpeaking && now - this.lastSpoke > PETTED_AFTER_SPEECH_MS) {
+      this.pendingPetted = false;
+      this.petted();
+    }
     if (this.moodReset && !busy) {
       this.moodReset = false;
       this.head.setMood('neutral');
@@ -184,8 +219,28 @@ export class Behavior {
     }
 
     // Head tilt and ears: highest layer that sets them, eased.
-    const pick = (f: 'tilt' | 'earLeft' | 'earRight') => sorted.find((l) => l[f] !== undefined)?.[f] ?? 0;
-    this.tiltNow += (pick('tilt') - this.tiltNow) * (1 - Math.exp(-dt / TILT_SMOOTH_MS));
+    const pick = (f: 'tilt' | 'earLeft' | 'earRight' | 'happy' | 'sway') => sorted.find((l) => l[f] !== undefined)?.[f] ?? 0;
+    const t = now / 1000;
+    const tiltTarget = pick('tilt') + pick('sway') * Math.sin(2 * Math.PI * SWAY_HZ * t);
+    this.tiltNow += (tiltTarget - this.tiltNow) * (1 - Math.exp(-dt / TILT_SMOOTH_MS));
+
+    // Happy closed eyes.
+    this.happyNow += (pick('happy') - this.happyNow) * (1 - Math.exp(-dt / HAPPY_SMOOTH_MS));
+    if (this.eyes) this.eyes.happy = this.happyNow;
+
+    // Pant: realtime jawOpen, faded in and out by an envelope.
+    const panting = sorted.some((l) => l.pant);
+    this.pantEnv += ((panting ? 1 : 0) - this.pantEnv) * (1 - Math.exp(-dt / PANT_SMOOTH_MS));
+    const jaw = this.head.mtAvatar?.jawOpen;
+    if (jaw) {
+      if (this.pantEnv > 0.005) {
+        jaw.realtime = this.pantEnv * (PANT_BASE + PANT_AMP * Math.sin(2 * Math.PI * PANT_HZ * t));
+        jaw.needsUpdate = true;
+      } else if (jaw.realtime !== null) {
+        jaw.realtime = null;
+        jaw.needsUpdate = true;
+      }
+    }
     if (this.headBone && Math.abs(this.tiltNow) > 0.01) {
       this.headBone.quaternion.multiply(this.q.setFromAxisAngle(this.axisZ, this.tiltNow * DEG));
     }

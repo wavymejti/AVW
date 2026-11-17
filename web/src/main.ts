@@ -6,7 +6,7 @@ import { installEyes, type Eyes, type GazeMode } from './eyes';
 import { Behavior } from './behavior';
 
 // A host page may provide the model itself (e.g. as a blob: URL) via window.SNIFFER_MODEL_URL.
-const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_v14_lite.glb';
+const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_v15_lite.glb';
 // Eyelid and eye parameters for the v9 model (docs/sniffer-lids-format.md).
 const LIDS_URL: string = (window as any).SNIFFER_LIDS_URL ?? 'models/sniffer_lids_v3.json';
 const BODY_BONES = ['Hips', 'Spine', 'Spine1', 'Spine2'] as const;
@@ -108,6 +108,7 @@ async function loadAvatar() {
     console.error(err);
   }
   behavior.init();
+  behavior.eyes = eyes;
   behavior.greet();
 }
 
@@ -304,6 +305,7 @@ behaviorRow.append(
   button('greet', () => behavior.greet()),
   button('listen', () => behavior.typing()),
   button('think 3s', () => { behavior.replyStarted(); setTimeout(() => behavior.replyEnded(), 3000); }),
+  button('happy dog', () => behavior.petted()),
   button('twitch L', () => behavior.twitch('earLeft')),
   button('twitch R', () => behavior.twitch('earRight')),
   checkbox('idle twitches', behavior.twitches, (v) => { behavior.twitches = v; }),

@@ -64,7 +64,8 @@ The dev panel's test sentences still read text aloud without the LLM.
 
 ## Eyes and behaviour
 
-The model (`public/models/sniffer_avatar_v14_lite.glb`) has separate eyelids (`EyeLids` mesh).
+The model (`public/models/sniffer_avatar_v15_lite.glb`) has separate eyelids (`EyeLids` mesh) and a tongue
+that can hang out (`TongueOut` mesh, morph `tongueOut`).
 `web/src/lids.ts` computes them every frame on the eyeball sphere from `public/models/sniffer_lids_v3.json`
 (format: `docs/sniffer-lids-format.md`); `web/src/eyes.ts` turns the eyeballs with the `LeftEye`/`RightEye`
 bones. Gaze mode `auto` keeps eye contact while Sniffer speaks and 2 s after; when idle it also follows
@@ -72,7 +73,9 @@ TalkingHead's glances.
 
 `web/src/behavior.ts` layers expressions on top of TalkingHead: a greeting on load, listening while the
 user types, thinking until the first word, reactions from the reply, brow cues timed to the spoken words,
-idle ear twitches and brow gestures, and a return to `neutral` after the reply.
+idle ear twitches and brow gestures, and a return to `neutral` after the reply. When the user praises or
+pets Sniffer, the model answers with the reaction `petted`: after speaking, Sniffer closes his eyes in a
+smile (^^), hangs his tongue out and pants for about 3 s.
 `earsUp`/`earsBack` are used only at 0 or 1 (never together); partial ear lifts rotate the ear bones.
 
 The dev panel (`#dev`) has rows for the eyes (gaze mode, blink/squint/wide/look) and the behaviour
