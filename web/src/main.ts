@@ -1,6 +1,7 @@
 import { TalkingHead } from '@met4citizen/talkinghead/modules/talkinghead.mjs';
 import { LipsyncEn } from '@met4citizen/talkinghead/modules/lipsync-en.mjs';
 import { synthesize, splitSentences, TtsError, VOICES, TEST_SENTENCES, type TtsSettings } from './tts';
+import { streamChat, ChatError, type ChatMessage } from './chat';
 
 // A host page may provide the model itself (e.g. as a blob: URL) via window.SNIFFER_MODEL_URL.
 const MODEL_URL: string = (window as any).SNIFFER_MODEL_URL ?? 'models/sniffer_avatar_lite.glb';
@@ -98,7 +99,7 @@ function resumeAudio() {
 document.addEventListener('pointerdown', resumeAudio);
 document.addEventListener('keydown', resumeAudio);
 
-// --- Speech (stage 2): text -> HeadTTS -> speakAudio -------------------------------------------
+// --- Speech: sentences -> HeadTTS -> speakAudio, in order ----------------------------------------
 
 const SETTINGS_KEY = 'sniffer.tts';
 const settings: TtsSettings = { voice: 'am_echo', speed: 1, visemeOffsetMs: 0, ...loadSettings() };
@@ -110,49 +111,130 @@ function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage unavailable */ }
 }
 
-let speechAbort: AbortController | null = null;
+/**
+ * One reply being spoken. Each sentence is sent to TTS as soon as it arrives, so later
+ * sentences synthesize while earlier ones play; speakAudio is still called in order.
+ * Starting a new turn aborts the previous one (fetches, pending TTS and current speech).
+ */
+interface Turn { abort: AbortController; chain: Promise<void>; ttsFailed: boolean; reply: string; committed: boolean }
+let turn: Turn | null = null;
 
-/** Speaks text sentence by sentence; a new call interrupts the previous one. */
-async function say(text: string) {
-  speechAbort?.abort();
+function newTurn(): Turn {
+  if (turn) commit(turn);
+  turn?.abort.abort();
   head.stopSpeaking();
-  const abort = new AbortController();
-  speechAbort = abort;
   resumeAudio();
-  try {
-    for (const sentence of splitSentences(text)) {
-      const t0 = performance.now();
-      const payload = await synthesize(sentence, settings, head.audioCtx, abort.signal);
-      if (abort.signal.aborted) return;
-      if (DEV) console.info(`TTS ${Math.round(performance.now() - t0)} ms: ${sentence}`);
-      head.speakAudio(payload, { lipsyncLang: 'en' });
-    }
-  } catch (err) {
-    if ((err as Error).name === 'AbortError') return;
-    addMessage('system', err instanceof TtsError ? err.message : `Speech failed: ${(err as Error).message}`);
-    console.error(err);
+  turn = { abort: new AbortController(), chain: Promise.resolve(), ttsFailed: false, reply: '', committed: false };
+  return turn;
+}
+
+function stopTurn() {
+  turn?.abort.abort();
+  head.stopSpeaking();
+}
+
+function speak(t: Turn, text: string) {
+  for (const sentence of splitSentences(text)) {
+    const t0 = performance.now();
+    const job = synthesize(sentence, settings, head.audioCtx, t.abort.signal);
+    job.catch(() => {}); // handled in the chain below; avoids an unhandled rejection meanwhile
+    t.chain = t.chain.then(async () => {
+      try {
+        const payload = await job;
+        if (t.abort.signal.aborted) return;
+        if (DEV) console.info(`TTS ${Math.round(performance.now() - t0)} ms: ${sentence}`);
+        head.speakAudio(payload, { lipsyncLang: 'en' });
+      } catch (err) {
+        if ((err as Error).name === 'AbortError' || t.ttsFailed) return;
+        t.ttsFailed = true; // report once per reply, not once per sentence
+        addMessage('system', err instanceof TtsError ? err.message : `Speech failed: ${(err as Error).message}`);
+        console.error(err);
+      }
+    });
   }
+}
+
+/** Reads text aloud without the LLM (dev panel test sentences). */
+function say(text: string) {
+  speak(newTurn(), text);
+}
+
+// --- Conversation (stage 3): text -> /api/chat -> mood, reaction, sentences ----------------------
+
+const MAX_HISTORY = 20; // messages sent to the backend (10 exchanges)
+const history: ChatMessage[] = [];
+
+/** Adds what Sniffer said (also when interrupted) to the history, once, before any newer message. */
+function commit(t: Turn) {
+  if (t.committed) return;
+  t.committed = true;
+  if (t.reply) history.push({ role: 'assistant', content: t.reply });
+}
+
+async function ask(text: string) {
+  const t = newTurn();
+  history.push({ role: 'user', content: text });
+  const bubble = addMessage('sniffer', '…');
+  bubble.classList.add('pending');
+  try {
+    await streamChat(history.slice(-MAX_HISTORY), (ev) => {
+      if (t.abort.signal.aborted) return;
+      switch (ev.type) {
+        case 'mood': head.setMood(ev.mood); break;
+        case 'reaction': react(ev.reaction); break;
+        case 'sentence':
+          t.reply = t.reply ? `${t.reply} ${ev.text}` : ev.text;
+          bubble.textContent = t.reply;
+          bubble.classList.remove('pending');
+          logEl.scrollTop = logEl.scrollHeight;
+          speak(t, ev.text);
+          break;
+        case 'done': t.reply = ev.text || t.reply; break;
+        case 'error': throw new ChatError(ev.message);
+      }
+    }, t.abort.signal);
+  } catch (err) {
+    if ((err as Error).name !== 'AbortError') {
+      addMessage('system', err instanceof ChatError ? err.message : `Chat failed: ${(err as Error).message}`);
+      console.error(err);
+    }
+  } finally {
+    if (!t.reply) bubble.remove();
+    commit(t);
+  }
+}
+
+const REACTION_MS = 3000;
+let earsTimer: number | undefined;
+function react(reaction: string) {
+  if (reaction === 'surprise') return surprise();
+  const key = reaction === 'ears_up' ? 'earsUp' : reaction === 'ears_back' ? 'earsBack' : null;
+  if (!key) return;
+  clearTimeout(earsTimer);
+  head.setFixedValue('earsUp', null);
+  head.setFixedValue('earsBack', null);
+  head.setFixedValue(key, 1);
+  earsTimer = window.setTimeout(() => head.setFixedValue(key, null), REACTION_MS);
 }
 
 // --- Chat log -------------------------------------------------------------------------------------
 
-function addMessage(who: 'user' | 'sniffer' | 'system', text: string) {
+function addMessage(who: 'user' | 'sniffer' | 'system', text: string): HTMLElement {
   const msg = document.createElement('div');
   msg.className = `msg ${who}`;
   msg.textContent = text;
   logEl.append(msg);
   logEl.scrollTop = logEl.scrollHeight;
+  return msg;
 }
 
-// Stage 2: Sniffer reads the typed text aloud. Stage 3 replaces this with the LLM reply.
 formEl.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = inputEl.value.trim();
   if (!text) return;
   inputEl.value = '';
   addMessage('user', text);
-  addMessage('sniffer', text);
-  say(text);
+  ask(text);
 });
 
 // --- Dev panel, shown only with ?dev or #dev: moods, ears, surprise, speech tuning --------------
@@ -180,7 +262,7 @@ speechRow.append(
   voiceSel, speed, offset, testSel,
   button('say', () => say(testSel.value)),
   button('next', () => { testIndex = (testIndex + 1) % TEST_SENTENCES.length; testSel.value = TEST_SENTENCES[testIndex]; say(testSel.value); }),
-  button('stop', () => { speechAbort?.abort(); head.stopSpeaking(); }),
+  button('stop', stopTurn),
 );
 devPanel.append(speechRow);
 if (DEV) document.querySelector('.chat')?.prepend(devPanel);

@@ -22,7 +22,7 @@ cp .env.example .env            # add OPENAI_API_KEY later (stage 3)
 ./tts/setup.sh
 ./tts/start.sh                  # http://127.0.0.1:8882
 
-# 2. Backend
+# 2. Backend (stage 3 needs OPENAI_API_KEY in .env)
 cd server && python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app:app --port 8000     # http://127.0.0.1:8000/api/health
@@ -46,3 +46,18 @@ Open `http://localhost:5173/#dev` for the tuning panel:
 - moods, ears and **surprise!**.
 
 Settings are kept in the browser (localStorage). In dev mode the TalkingHead instance is `window.head` in the console.
+
+## Stage 3: conversation
+
+Set `OPENAI_API_KEY` (and check `OPENAI_MODEL`) in `.env`, restart uvicorn, then chat with Sniffer.
+
+- `POST /api/chat` takes `{messages: [{role, content}]}` (the page keeps the last 20) and calls the
+  OpenAI Responses API with streaming and a strict JSON schema `{mood, reaction, text}`.
+- The backend reads the JSON as it streams (`server/reply_stream.py`) and returns NDJSON events:
+  `mood`, `reaction`, then one `sentence` per sentence, then `done` (or `error`).
+- The page sets the mood and reaction (`surprise`, `ears_up`, `ears_back`) as soon as they arrive
+  and sends each sentence to TTS right away; sentences play in order while later ones synthesize.
+- A new message interrupts the current reply. The persona prompt is `INSTRUCTIONS` in `server/app.py`.
+- For a reasoning model, `OPENAI_REASONING_EFFORT=none` in `.env` gives the steadiest delay before Sniffer starts talking (first sentence in about 1–1.4 s with gpt-6-luna).
+
+The dev panel's test sentences still read text aloud without the LLM.

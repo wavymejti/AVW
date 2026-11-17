@@ -24,3 +24,4 @@ html, body { margin: 0; height: 100%; }
 .dev-row select { max-width: 100%; font-size: 12px; }
 .dev-row label { display: flex; align-items: center; gap: 4px; }
 .dev-row input[type=range] { width: 90px; }
+.msg.pending { opacity: 0.6; }
